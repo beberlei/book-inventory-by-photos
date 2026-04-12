@@ -3,8 +3,6 @@
 namespace BookInventory;
 
 use Google\Client;
-use GuzzleHttp\Exception\ClientException;
-use InvalidArgumentException;
 use RuntimeException;
 
 class GooglePhotosClient
@@ -12,15 +10,15 @@ class GooglePhotosClient
     private Client $client;
 
     public function __construct(
-        string $clientId,
-        string $clientSecret,
+        private readonly string $clientId,
+        private readonly string $clientSecret,
         private readonly string $tokenFile,
     ) {
         $this->client = new Client();
         $this->client->setClientId($clientId);
         $this->client->setClientSecret($clientSecret);
         $this->client->setRedirectUri('urn:ietf:wg:oauth:2.0:oob');
-        $this->client->addScope('https://www.googleapis.com/auth/photoslibrary.readonly');
+        $this->client->addScope('https://www.googleapis.com/auth/photospicker.mediaitems.readonly');
         $this->client->setAccessType('offline');
         $this->client->setPrompt('consent');
     }
@@ -63,83 +61,110 @@ class GooglePhotosClient
         echo "Token saved to {$this->tokenFile}\n";
     }
 
-    public function extractAlbumId(string $input): string
+    public function createSession(): array
     {
-        if (preg_match('~/album/([a-zA-Z0-9_-]+)~', $input, $matches)) {
-            return $matches[1];
-        }
+        $response = $this->request('POST', '/v1/sessions', ['body' => '']);
 
-        if (preg_match('/^[a-zA-Z0-9_-]+$/', $input)) {
-            return $input;
-        }
-
-        throw new InvalidArgumentException("Cannot extract album ID from: $input");
+        return [
+            'id'           => $response['id'],
+            'pickerUri'    => $response['pickerUri'],
+            'pollInterval' => $this->parseDurationSeconds($response['pollingConfig']['pollInterval'] ?? '4s'),
+        ];
     }
 
-    public function countAlbumPhotos(string $albumId): int
+    public function isSelectionDone(string $sessionId): bool
     {
-        $http = $this->client->authorize();
-        $response = $this->requestWithRetry(
-            fn() => $http->get("https://photoslibrary.googleapis.com/v1/albums/{$albumId}")
-        );
-        $data = json_decode((string) $response->getBody(), true);
+        $response = $this->request('GET', "/v1/sessions/{$sessionId}");
 
-        return (int) ($data['mediaItemsCount'] ?? 0);
+        return (bool) ($response['mediaItemsSet'] ?? false);
     }
 
     /**
-     * @return \Generator<array{id: string, baseUrl: string, filename: string}>
+     * @return \Generator<array{id: string, filename: string, mimeType: string, baseUrl: string}>
      */
-    public function getMediaItemsFromAlbum(string $albumId): \Generator
+    public function getSelectedMediaItems(string $sessionId): \Generator
     {
-        $http = $this->client->authorize();
         $pageToken = null;
 
         do {
-            $body = ['albumId' => $albumId, 'pageSize' => 100];
+            $query = ['sessionId' => $sessionId, 'pageSize' => 100];
             if ($pageToken !== null) {
-                $body['pageToken'] = $pageToken;
+                $query['pageToken'] = $pageToken;
             }
 
-            $response = $this->requestWithRetry(
-                fn() => $http->post(
-                    'https://photoslibrary.googleapis.com/v1/mediaItems:search',
-                    ['json' => $body]
-                )
-            );
+            $response = $this->request('GET', '/v1/mediaItems?' . http_build_query($query));
 
-            $data = json_decode((string) $response->getBody(), true);
-
-            foreach ($data['mediaItems'] ?? [] as $item) {
-                // Skip videos; only yield photos
-                if (isset($item['mediaMetadata']['photo'])) {
-                    yield $item;
+            foreach ($response['mediaItems'] ?? [] as $item) {
+                if (($item['type'] ?? '') !== 'PHOTO') {
+                    continue;
                 }
+                yield [
+                    'id'       => $item['id'],
+                    'filename' => $item['mediaFile']['filename'] ?? $item['id'],
+                    'mimeType' => $item['mediaFile']['mimeType'] ?? 'image/jpeg',
+                    'baseUrl'  => $item['mediaFile']['baseUrl'],
+                ];
             }
 
-            $pageToken = $data['nextPageToken'] ?? null;
+            $pageToken = $response['nextPageToken'] ?? null;
         } while ($pageToken !== null);
     }
 
-    private function requestWithRetry(callable $request, int $maxRetries = 5): mixed
+    public function downloadImage(string $baseUrl): string
     {
+        // Append size parameter; Picker API requires at least one parameter on the baseUrl
+        $http = $this->client->authorize();
+        $response = $http->get($baseUrl . '=w2048');
+
+        if ($response->getStatusCode() !== 200) {
+            throw new RuntimeException('Failed to download image: HTTP ' . $response->getStatusCode());
+        }
+
+        return (string) $response->getBody();
+    }
+
+    public function deleteSession(string $sessionId): void
+    {
+        $this->request('DELETE', "/v1/sessions/{$sessionId}");
+    }
+
+    private function request(string $method, string $path, array $options = []): array
+    {
+        $http = $this->client->authorize();
         $delay = 2;
 
-        for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
-            try {
-                return $request();
-            } catch (ClientException $e) {
-                if ($e->getResponse()->getStatusCode() !== 429 || $attempt === $maxRetries) {
-                    throw $e;
-                }
+        for ($attempt = 0; $attempt <= 5; $attempt++) {
+            $response = $http->request($method, 'https://photospicker.googleapis.com' . $path, $options);
+            $status = $response->getStatusCode();
 
-                $retryAfter = (int) ($e->getResponse()->getHeaderLine('Retry-After') ?: $delay);
-                echo "Google rate limit hit. Waiting {$retryAfter}s...\n";
+            if ($status === 200 || $status === 204) {
+                $body = (string) $response->getBody();
+                return $body !== '' ? json_decode($body, true) : [];
+            }
+
+            $body = json_decode((string) $response->getBody(), true);
+            $message = $body['error']['message'] ?? "HTTP $status";
+
+            if ($status === 429) {
+                if ($attempt === 5) {
+                    throw new RuntimeException('Rate limit exceeded after retries');
+                }
+                $retryAfter = (int) ($response->getHeaderLine('Retry-After') ?: $delay);
+                echo "Rate limit hit. Waiting {$retryAfter}s...\n";
                 sleep($retryAfter);
                 $delay = min($delay * 2, 60);
+                continue;
             }
+
+            throw new RuntimeException("Picker API error $status: $message");
         }
 
         throw new RuntimeException('Max retries exceeded');
+    }
+
+    private function parseDurationSeconds(string $duration): int
+    {
+        // Duration format: "4s" or "1.5s"
+        return (int) rtrim($duration, 's');
     }
 }

@@ -1,4 +1,5 @@
 /vendor/
 /.env
 /token.json
-/*.db
+/*.db*
+books.csv

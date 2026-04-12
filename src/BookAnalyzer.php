@@ -2,30 +2,27 @@
 
 namespace BookInventory;
 
-use Symfony\AI\Agent\Agent;
-use Symfony\AI\Platform\Bridge\OpenAi\GPT;
 use Symfony\AI\Platform\Bridge\OpenAi\PlatformFactory;
-use Symfony\AI\Platform\Message\Content\ImageUrl;
+use Symfony\AI\Platform\Message\Content\Image;
 use Symfony\AI\Platform\Message\Message;
 use Symfony\AI\Platform\Message\MessageBag;
+use Symfony\AI\Platform\PlatformInterface;
 
 class BookAnalyzer
 {
-    private Agent $agent;
+    private PlatformInterface $platform;
 
     public function __construct(string $apiKey)
     {
-        $platform = PlatformFactory::create($apiKey);
-        $model = new GPT(GPT::GPT_4O);
-        $this->agent = new Agent($platform, $model);
+        $this->platform = PlatformFactory::create($apiKey);
     }
 
     /**
-     * Analyze a photo URL and return extracted book data, or null if no book is identified.
+     * Analyze image bytes and return extracted book data, or null if no book is identified.
      *
      * @return array{title: string, authors: string, isbn: string, classification: string, age_range: string}|null
      */
-    public function analyze(string $imageUrl): ?array
+    public function analyze(string $imageData, string $mimeType = 'image/jpeg'): ?array
     {
         $messages = new MessageBag(
             Message::forSystem(
@@ -37,12 +34,12 @@ class BookAnalyzer
                 'If multiple books are detected, use the one shown most prominently. ' .
                 'Return metadata as JSON: {"title": "...", "authors": "...", "isbn": "...", "classification": "...", "age_range": "..."}. ' .
                 'If no book is clearly identifiable, return {"error": "no_book_found"}.',
-                new ImageUrl($imageUrl),
+                new Image($imageData, $mimeType),
             ),
         );
 
-        $result = $this->callWithRetry(fn() => $this->agent->call($messages));
-        $content = $this->extractContent($result);
+        $result = $this->callWithRetry(fn() => $this->platform->invoke('gpt-4o', $messages));
+        $content = $result->asText();
         $data = json_decode($this->stripMarkdownJson($content), true);
 
         if (!is_array($data) || isset($data['error'])) {
@@ -75,15 +72,6 @@ class BookAnalyzer
         }
 
         throw new \RuntimeException('Max retries exceeded');
-    }
-
-    private function extractContent(mixed $result): string
-    {
-        if (method_exists($result, 'getContent')) {
-            return (string) $result->getContent();
-        }
-
-        return (string) $result;
     }
 
     private function stripMarkdownJson(string $content): string

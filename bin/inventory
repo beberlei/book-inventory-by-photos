@@ -13,15 +13,9 @@ $dotenv = Dotenv::createImmutable(__DIR__ . '/..');
 $dotenv->load();
 $dotenv->required(['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY']);
 
-if ($argc < 2) {
-    fwrite(STDERR, "Usage: bin/inventory <google-photos-album-url-or-id>\n");
-    exit(1);
-}
-
-$albumInput = $argv[1];
-$tokenFile  = $_ENV['TOKEN_FILE'] ?? 'token.json';
-$dbFile     = $_ENV['DB_FILE']    ?? 'inventory.db';
-$csvFile    = $_ENV['CSV_FILE']   ?? 'books.csv';
+$tokenFile = $_ENV['TOKEN_FILE'] ?? 'token.json';
+$dbFile    = $_ENV['DB_FILE']    ?? 'inventory.db';
+$csvFile   = $_ENV['CSV_FILE']   ?? 'books.csv';
 
 $photosClient = new GooglePhotosClient(
     $_ENV['GOOGLE_CLIENT_ID'],
@@ -33,12 +27,21 @@ echo "Authenticating with Google Photos...\n";
 $photosClient->authenticate();
 echo "Authenticated.\n\n";
 
-$albumId = $photosClient->extractAlbumId($albumInput);
-echo "Album ID: {$albumId}\n";
+// --- Create picker session ---
+$session = $photosClient->createSession();
 
-$total = $photosClient->countAlbumPhotos($albumId);
-echo "Photos in album: {$total}\n\n";
+echo "Open the following URL in your browser to select photos:\n\n";
+echo "  " . $session['pickerUri'] . "\n\n";
+echo "Waiting for you to finish selecting photos";
 
+// --- Poll until selection is done ---
+while (!$photosClient->isSelectionDone($session['id'])) {
+    sleep($session['pollInterval']);
+    echo '.';
+}
+echo " done.\n\n";
+
+// --- Process selected items ---
 $analyzer   = new BookAnalyzer($_ENV['OPENAI_API_KEY']);
 $repository = new BookRepository($dbFile);
 $exporter   = new CsvExporter();
@@ -48,10 +51,9 @@ $found       = 0;
 $skipped     = 0;
 $alreadyDone = 0;
 
-foreach ($photosClient->getMediaItemsFromAlbum($albumId) as $item) {
+foreach ($photosClient->getSelectedMediaItems($session['id']) as $item) {
     $photoId  = $item['id'];
-    $photoUrl = $item['baseUrl'];
-    $filename = $item['filename'] ?? $photoId;
+    $filename = $item['filename'];
 
     if ($repository->isProcessed($photoId)) {
         $alreadyDone++;
@@ -59,27 +61,29 @@ foreach ($photosClient->getMediaItemsFromAlbum($albumId) as $item) {
     }
 
     $processed++;
-    $counter = str_pad((string) ($processed + $alreadyDone), strlen((string) $total), ' ', STR_PAD_LEFT);
-    echo "[{$counter}/{$total}] {$filename} ... ";
+    echo "[{$processed}] {$filename} ... ";
 
     try {
-        $data = $analyzer->analyze($photoUrl);
+        $imageData = $photosClient->downloadImage($item['baseUrl']);
+        $data = $analyzer->analyze($imageData, $item['mimeType']);
 
         if ($data === null) {
-            $repository->saveSkipped($photoId, $photoUrl, 'no_book_identified');
+            $repository->saveSkipped($photoId, $item['baseUrl'], 'no_book_identified');
             $skipped++;
             echo "skipped (no book identified)\n";
         } else {
-            $repository->saveBook($photoId, $photoUrl, $data);
+            $repository->saveBook($photoId, $item['baseUrl'], $data);
             $found++;
             echo "found: {$data['title']}\n";
         }
     } catch (\Throwable $e) {
-        $repository->saveSkipped($photoId, $photoUrl, $e->getMessage());
+        $repository->saveSkipped($photoId, $item['baseUrl'], $e->getMessage());
         $skipped++;
         echo "error: {$e->getMessage()}\n";
     }
 }
+
+$photosClient->deleteSession($session['id']);
 
 echo "\n--- Summary ---\n";
 echo "Newly processed : {$processed}\n";
