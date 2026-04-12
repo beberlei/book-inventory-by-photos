@@ -1,0 +1,29 @@
+#!/usr/bin/env php
+<?php
+
+require __DIR__ . '/../vendor/autoload.php';
+
+use BookInventory\BookRepository;
+use BookInventory\CsvExporter;
+use Dotenv\Dotenv;
+
+$dotenv = Dotenv::createImmutable(__DIR__ . '/..');
+$dotenv->load();
+
+$dbFile  = $_ENV['DB_FILE']  ?? 'inventory.db';
+$csvFile = $argc > 1 ? $argv[1] : ($_ENV['CSV_FILE'] ?? 'books.csv');
+
+if (!file_exists($dbFile)) {
+    fwrite(STDERR, "Database not found: {$dbFile}\nRun bin/inventory first.\n");
+    exit(1);
+}
+
+$repository = new BookRepository($dbFile);
+$exporter   = new CsvExporter();
+
+$books = $repository->getBooks();
+$count = $exporter->export($books, $csvFile);
+$stats = $repository->getStats();
+
+echo "Exported {$count} books to {$csvFile}\n";
+echo "DB totals: {$stats['found']} found, {$stats['skipped']} skipped\n";

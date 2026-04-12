@@ -1,0 +1,92 @@
+#!/usr/bin/env php
+<?php
+
+require __DIR__ . '/../vendor/autoload.php';
+
+use BookInventory\BookAnalyzer;
+use BookInventory\BookRepository;
+use BookInventory\CsvExporter;
+use BookInventory\GooglePhotosClient;
+use Dotenv\Dotenv;
+
+$dotenv = Dotenv::createImmutable(__DIR__ . '/..');
+$dotenv->load();
+$dotenv->required(['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY']);
+
+if ($argc < 2) {
+    fwrite(STDERR, "Usage: bin/inventory <google-photos-album-url-or-id>\n");
+    exit(1);
+}
+
+$albumInput = $argv[1];
+$tokenFile  = $_ENV['TOKEN_FILE'] ?? 'token.json';
+$dbFile     = $_ENV['DB_FILE']    ?? 'inventory.db';
+$csvFile    = $_ENV['CSV_FILE']   ?? 'books.csv';
+
+$photosClient = new GooglePhotosClient(
+    $_ENV['GOOGLE_CLIENT_ID'],
+    $_ENV['GOOGLE_CLIENT_SECRET'],
+    $tokenFile,
+);
+
+echo "Authenticating with Google Photos...\n";
+$photosClient->authenticate();
+echo "Authenticated.\n\n";
+
+$albumId = $photosClient->extractAlbumId($albumInput);
+echo "Album ID: {$albumId}\n";
+
+$total = $photosClient->countAlbumPhotos($albumId);
+echo "Photos in album: {$total}\n\n";
+
+$analyzer   = new BookAnalyzer($_ENV['OPENAI_API_KEY']);
+$repository = new BookRepository($dbFile);
+$exporter   = new CsvExporter();
+
+$processed   = 0;
+$found       = 0;
+$skipped     = 0;
+$alreadyDone = 0;
+
+foreach ($photosClient->getMediaItemsFromAlbum($albumId) as $item) {
+    $photoId  = $item['id'];
+    $photoUrl = $item['baseUrl'];
+    $filename = $item['filename'] ?? $photoId;
+
+    if ($repository->isProcessed($photoId)) {
+        $alreadyDone++;
+        continue;
+    }
+
+    $processed++;
+    $counter = str_pad((string) ($processed + $alreadyDone), strlen((string) $total), ' ', STR_PAD_LEFT);
+    echo "[{$counter}/{$total}] {$filename} ... ";
+
+    try {
+        $data = $analyzer->analyze($photoUrl);
+
+        if ($data === null) {
+            $repository->saveSkipped($photoId, $photoUrl, 'no_book_identified');
+            $skipped++;
+            echo "skipped (no book identified)\n";
+        } else {
+            $repository->saveBook($photoId, $photoUrl, $data);
+            $found++;
+            echo "found: {$data['title']}\n";
+        }
+    } catch (\Throwable $e) {
+        $repository->saveSkipped($photoId, $photoUrl, $e->getMessage());
+        $skipped++;
+        echo "error: {$e->getMessage()}\n";
+    }
+}
+
+echo "\n--- Summary ---\n";
+echo "Newly processed : {$processed}\n";
+echo "  Books found   : {$found}\n";
+echo "  Skipped       : {$skipped}\n";
+echo "Already done    : {$alreadyDone}\n";
+
+$books = $repository->getBooks();
+$count = $exporter->export($books, $csvFile);
+echo "\nExported {$count} books to {$csvFile}\n";
