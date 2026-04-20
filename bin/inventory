@@ -8,10 +8,15 @@ use BookInventory\BookRepository;
 use BookInventory\CsvExporter;
 use BookInventory\GooglePhotosClient;
 use Dotenv\Dotenv;
+use Symfony\AI\Platform\Bridge\OpenAi\PlatformFactory as OpenAiFactory;
+use Symfony\AI\Platform\Bridge\ClaudeCode\PlatformFactory as ClaudeFactory;
 
 $dotenv = Dotenv::createImmutable(__DIR__ . '/..');
 $dotenv->load();
 $dotenv->required(['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'OPENAI_API_KEY']);
+
+$options = getopt("r:", ["resume:"]);
+$resume = $options['r'] ?? $options['resume'] ?? null;
 
 $tokenFile = $_ENV['TOKEN_FILE'] ?? 'token.json';
 $dbFile    = $_ENV['DB_FILE']    ?? 'inventory.db';
@@ -27,22 +32,31 @@ echo "Authenticating with Google Photos...\n";
 $photosClient->authenticate();
 echo "Authenticated.\n\n";
 
-// --- Create picker session ---
-$session = $photosClient->createSession();
+if ($resume) {
+    $session = ['id' => $resume];
+} else {
+    $session = $photosClient->createSession();
 
-echo "Open the following URL in your browser to select photos:\n\n";
-echo "  " . $session['pickerUri'] . "\n\n";
-echo "Waiting for you to finish selecting photos";
+    echo "Open the following URL in your browser to select photos:\n\n";
+    echo "  " . $session['pickerUri'] . "\n\n";
+    echo "Waiting for you to finish selecting photos";
 
-// --- Poll until selection is done ---
-while (!$photosClient->isSelectionDone($session['id'])) {
-    sleep($session['pollInterval']);
-    echo '.';
+    while (!$photosClient->isSelectionDone($session['id'])) {
+        sleep($session['pollInterval']);
+        echo '.';
+    }
+    echo " done.\n\n";
 }
-echo " done.\n\n";
+
+echo "If the script stops running, continue with php bin/inventory.php --resume=" . $session['id'] . "\n\n";
 
 // --- Process selected items ---
-$analyzer   = new BookAnalyzer($_ENV['OPENAI_API_KEY']);
+if (!empty($_ENV['CLAUDE_API_KEY'])) {
+    $platform = ClaudeFactory::create($_ENV['CLAUDE_API_KEY']);
+} else {
+    $platform = OpenAiFactory::create($_ENV['OPENAI_API_KEY']);
+}
+$analyzer   = new BookAnalyzer($platform);
 $repository = new BookRepository($dbFile);
 $exporter   = new CsvExporter();
 
@@ -81,6 +95,7 @@ foreach ($photosClient->getSelectedMediaItems($session['id']) as $item) {
         $skipped++;
         echo "error: {$e->getMessage()}\n";
     }
+    sleep(20); // avoid rate limit exceede due to low token limit of gpt-4o
 }
 
 $photosClient->deleteSession($session['id']);

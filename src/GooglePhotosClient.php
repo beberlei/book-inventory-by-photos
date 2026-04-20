@@ -31,8 +31,13 @@ class GooglePhotosClient
 
             if ($this->client->isAccessTokenExpired()) {
                 if ($this->client->getRefreshToken()) {
-                    $this->client->fetchAccessTokenWithRefreshToken($this->client->getRefreshToken());
-                    file_put_contents($this->tokenFile, json_encode($this->client->getAccessToken()));
+                    $token = $this->client->fetchAccessTokenWithRefreshToken($this->client->getRefreshToken());
+
+                    if (($token['error_description'] ?? '') === 'Token has been expired or revoked.') {
+                        $this->runOAuthFlow();
+                    } else {
+                        file_put_contents($this->tokenFile, json_encode($this->client->getAccessToken()));
+                    }
                     echo "Token refreshed.\n";
                 } else {
                     $this->runOAuthFlow();

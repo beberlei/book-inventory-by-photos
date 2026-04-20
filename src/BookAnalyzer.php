@@ -2,7 +2,7 @@
 
 namespace BookInventory;
 
-use Symfony\AI\Platform\Bridge\OpenAi\PlatformFactory;
+use Symfony\AI\Platform\Bridge\ClaudeCode\ModelCatalog;
 use Symfony\AI\Platform\Message\Content\Image;
 use Symfony\AI\Platform\Message\Message;
 use Symfony\AI\Platform\Message\MessageBag;
@@ -10,11 +10,13 @@ use Symfony\AI\Platform\PlatformInterface;
 
 class BookAnalyzer
 {
-    private PlatformInterface $platform;
+    private string $model = 'gpt-4o';
 
-    public function __construct(string $apiKey)
+    public function __construct(private PlatformInterface $platform)
     {
-        $this->platform = PlatformFactory::create($apiKey);
+        if ($this->platform->getModelCatalog() instanceof ModelCatalog) {
+            $this->model = 'sonnet';
+        }
     }
 
     /**
@@ -30,15 +32,17 @@ class BookAnalyzer
                 'Return only valid JSON with no markdown formatting.'
             ),
             Message::ofUser(
-                'Extract book title, author and ISBN from this image. ' .
+                'Extract book title, author from this image. ' .
                 'If multiple books are detected, use the one shown most prominently. ' .
+                'Find the ISBN number for this book. ' .
+                'Return the book classification and age range in german language. ' .
                 'Return metadata as JSON: {"title": "...", "authors": "...", "isbn": "...", "classification": "...", "age_range": "..."}. ' .
                 'If no book is clearly identifiable, return {"error": "no_book_found"}.',
                 new Image($imageData, $mimeType),
             ),
         );
 
-        $result = $this->callWithRetry(fn() => $this->platform->invoke('gpt-4o', $messages));
+        $result = $this->callWithRetry(fn() => $this->platform->invoke($this->model, $messages));
         $content = $result->asText();
         $data = json_decode($this->stripMarkdownJson($content), true);
 
