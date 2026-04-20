@@ -48,7 +48,7 @@ if ($resume) {
     echo " done.\n\n";
 }
 
-echo "If the script stops running, continue with php bin/inventory.php --resume=" . $session['id'] . "\n\n";
+echo "If the script stops running, continue with php bin/inventory --resume=" . $session['id'] . "\n\n";
 
 // --- Process selected items ---
 if (!empty($_ENV['CLAUDE_API_KEY'])) {

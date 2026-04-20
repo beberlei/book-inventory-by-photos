@@ -1,30 +1,21 @@
 # Book Inventory 
 
-Provides tools for an extremely low-effort book inventory mechanism:
+A quick way to create an inventory of your books or these of your institution.
 
-1. You take photos of all books that you or your organization owns.
-2. You create a Google Photos album and share it with the person setting up this script with a Google API token.
-3. You configure this repository and put in a Google API Key and OpenAI Key.
-4. Run a script with the input the Google Photos Album URL. Script pushes each photo to OpenAI individually, to find out the title, author(s) and ISBN, a classification of the book, age-range. Script should run in long running way, detect both Google and OpenAI rate limits and implement waiting.
-5. Export the books as CSV
+This project was built for KIDS e.V. (https://kids-bonn.de) to inventory all the
+children's books that we have.
 
-Specifications:
+## Requirements
 
-* PHP 8.4+
-* Composer package symfony/ai for communication with OpenAI
-* Composer package google/apiclient to fetch Photos
+* PHP 8.4, Composer (`composer install`)
+* OpenAI Key, put into `.env`
+* Google Auth Client Id/Secret (put into `.env`)
 
-Code samples:
+## Usage
 
-use Symfony\AI\Platform\Message\Content\Image;
-use Symfony\AI\Platform\Message\Message;
-use Symfony\AI\Platform\Message\MessageBag;
-
-$messages = new MessageBag(
-    Message::forSystem('You are a book image analyzer bot that helps identify books shown in photos.'),
-    Message::ofUser(
-        'Extract book title, author and ISBN from this image. If multiple books are detected use the one being shown the most. Return metadata as JSON with format {"title": "..", "authors": "...", "isbn": "...", "classification": "...", "age-range": "..."}',
-        new ImageUrl('https://foo.com/bar.png'), // URL to an image
-    ),
-);
-$result = $agent->call($messages);
+* Run `php bin/inventory`
+* You are asked to grant access to your Google Account Photos: Click link and follow
+* Then you see a link to pick the photos you want to analyze for the book inventory.
+* Then the script starts anlyzing the photos and storing the metadata in a SQLite database on disk.
+* If the script interrupts at this point, there is a --resume={id} flag in the output that allows continuing to process the selected photos.
+* When the inventory script is completed, run `php bin/export` - it creates a `books.csv` output file.
